@@ -78,6 +78,7 @@ def init_db(db_path: Optional[Path] = None) -> None:
                 working_votes INTEGER DEFAULT 0,
                 expired_votes INTEGER DEFAULT 0,
                 is_expired INTEGER DEFAULT 0,
+                source_type TEXT DEFAULT 'DEMO',
                 created_at TEXT NOT NULL
             );
 
@@ -103,6 +104,9 @@ def init_db(db_path: Optional[Path] = None) -> None:
             );
             """
         )
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(deals)").fetchall()}
+        if "source_type" not in cols:
+            conn.execute("ALTER TABLE deals ADD COLUMN source_type TEXT DEFAULT 'DEMO'")
 
 
 def clear_all_deals(db_path: Optional[Path] = None) -> None:
@@ -161,9 +165,9 @@ def save_deal(deal: dict, db_path: Optional[Path] = None) -> dict:
             INSERT INTO deals (
                 sku, title, store, category, url, current_price, listed_mrp, median_price,
                 mrp_discount_pct, true_drop_pct, robust_z, loot_score, verdict, reason,
-                history_snapshot, working_votes, expired_votes, is_expired, created_at
+                history_snapshot, working_votes, expired_votes, is_expired, source_type, created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?)
             """,
             (
                 deal["sku"],
@@ -181,6 +185,7 @@ def save_deal(deal: dict, db_path: Optional[Path] = None) -> dict:
                 deal["verdict"],
                 deal["reason"],
                 snapshot,
+                deal.get("source_type", "DEMO"),
                 created_at,
             ),
         )
@@ -209,6 +214,7 @@ def _row_to_deal(r: sqlite3.Row) -> dict:
         "working_votes": r["working_votes"],
         "expired_votes": r["expired_votes"],
         "is_expired": bool(r["is_expired"]),
+        "source_type": r["source_type"] if "source_type" in r.keys() else "DEMO",
         "created_at": r["created_at"],
     }
 
@@ -223,6 +229,7 @@ def list_deals(
     store: Optional[str] = None,
     category: Optional[str] = None,
     verdict: Optional[str] = None,
+    source_filter: Optional[str] = None,
     search: Optional[str] = None,
     sort_by: str = "newest",
     include_expired: bool = False,
@@ -242,6 +249,10 @@ def list_deals(
     if verdict and verdict.upper() != "ALL":
         clauses.append("UPPER(verdict) = UPPER(?)")
         params.append(verdict)
+    if source_filter and source_filter.upper() == "LIVE":
+        clauses.append("source_type IN ('LIVE_RSS', 'AFFILIATE_API', 'USER')")
+    elif source_filter and source_filter.upper() == "DEMO":
+        clauses.append("source_type = 'DEMO'")
     if search and search.strip():
         clauses.append("LOWER(title) LIKE ?")
         params.append(f"%{search.strip().lower()}%")
@@ -390,3 +401,9 @@ def get_stats(db_path: Optional[Path] = None) -> dict:
         "expired_deals_hidden": int(expired),
         "active_watchlists": int(alerts_active),
     }
+
+
+def deal_exists_by_sku(sku: str, db_path: Optional[Path] = None) -> bool:
+    with get_conn(db_path) as conn:
+        row = conn.execute("SELECT 1 FROM deals WHERE sku = ? LIMIT 1", (sku,)).fetchone()
+    return row is not None

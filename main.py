@@ -1,24 +1,28 @@
 """
-TrueDrop v3 - Real-Time Loot & Price-Drop Radar
-FastAPI Backend + WebSockets + Live RSS Deal Feed + Telegram Bot Alerts + Affiliate Tagger
+TrueDrop v3.3 - Public-Ready Real-Time Loot & Price-Drop Radar
+Security hardened with ADMIN_PASSWORD protection on all admin/settings/destructive routes,
+plus public Telegram Join URL so visitors can subscribe safely without seeing admin fields.
 """
 
 from __future__ import annotations
 
 import asyncio
 import csv
+import hmac
 import io
+import os
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from affiliate import apply_affiliate_tag
+from affiliate_api import get_provider_status
 from database import (
     EXPIRE_VOTE_THRESHOLD,
     create_alert,
@@ -41,18 +45,34 @@ from notifier import notify_deal_if_loot, send_telegram_message
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 
-# Runtime integration settings (can be configured from UI or environment variables)
+# Secrets stay server-side only (never leaked via public GET endpoints)
 RUNTIME_CONFIG: Dict[str, str] = {
-    "telegram_bot_token": "",
-    "telegram_chat_id": "",
-    "amazon_tag": "",
-    "flipkart_affid": "",
-    "myntra_utm": "",
+    "telegram_bot_token": os.getenv("TELEGRAM_BOT_TOKEN", "").strip(),
+    "telegram_chat_id": os.getenv("TELEGRAM_CHAT_ID", "").strip(),
+    "telegram_channel_url": os.getenv("TELEGRAM_CHANNEL_URL", "").strip(),
+    "amazon_tag": os.getenv("AMAZON_AFFILIATE_TAG", "").strip(),
+    "flipkart_affid": os.getenv("FLIPKART_AFFID", "").strip(),
+    "myntra_utm": os.getenv("MYNTRA_UTM_SOURCE", "").strip(),
 }
 
 
+def _admin_password() -> str:
+    return os.getenv("ADMIN_PASSWORD", "").strip()
+
+
+def require_admin(x_admin_key: Optional[str]) -> None:
+    """Protect sensitive/destructive routes with constant-time password verification."""
+    expected = _admin_password()
+    if not expected:
+        raise HTTPException(
+            status_code=403,
+            detail="Admin panel is locked. Set ADMIN_PASSWORD in Render Environment Variables to unlock.",
+        )
+    if not x_admin_key or not hmac.compare_digest(x_admin_key.strip(), expected):
+        raise HTTPException(status_code=401, detail="Invalid Admin password.")
+
+
 def _enrich_deal(deal: dict) -> dict:
-    """Attach active affiliate tag cleanly to outgoing product URL."""
     d = dict(deal)
     d["url"] = apply_affiliate_tag(
         d["url"],
@@ -88,12 +108,12 @@ class ConnectionManager:
 
 
 manager = ConnectionManager()
-AUTO_FEED_ENABLED = True
+AUTO_FEED_ENABLED = False
 
 
 def _upgrade_legacy_urls() -> None:
     with get_conn() as conn:
-        rows = conn.execute("SELECT id, sku, store, title, url FROM deals").fetchall()
+        rows = conn.execute("SELECT id, sku, url FROM deals").fetchall()
         for r in rows:
             if r["sku"] in SKU_DIRECT_URL and r["url"] != SKU_DIRECT_URL[r["sku"]]:
                 conn.execute("UPDATE deals SET url = ? WHERE id = ?", (SKU_DIRECT_URL[r["sku"]], r["id"]))
@@ -101,28 +121,41 @@ def _upgrade_legacy_urls() -> None:
 
 async def _dispatch_deal_notifications(deal: dict) -> dict:
     enriched = _enrich_deal(deal)
-    tg = notify_deal_if_loot(
+    return notify_deal_if_loot(
         enriched,
         bot_token=RUNTIME_CONFIG["telegram_bot_token"] or None,
         chat_id=RUNTIME_CONFIG["telegram_chat_id"] or None,
     )
-    return tg
 
 
 async def _background_feed_loop():
+    ticks = 0
     while True:
-        await asyncio.sleep(12)
-        if not AUTO_FEED_ENABLED or not manager.active:
-            continue
-        deal, alerts = generate_live_tick()
-        enriched = _enrich_deal(deal)
-        await _dispatch_deal_notifications(enriched)
-        await manager.broadcast({
-            "event": "new_deal",
-            "deal": enriched,
-            "triggered_alerts": alerts,
-            "stats": get_stats(),
-        })
+        await asyncio.sleep(18)
+        ticks += 1
+        # Optional simulated demo ticks (OFF by default so Telegram never gets fake prices)
+        if AUTO_FEED_ENABLED and manager.active:
+            deal, alerts = generate_live_tick()
+            enriched = _enrich_deal(deal)
+            await _dispatch_deal_notifications(enriched)
+            await manager.broadcast({
+                "event": "new_deal",
+                "deal": enriched,
+                "triggered_alerts": alerts,
+                "stats": get_stats(),
+            })
+        # Every ~15 min (50 * 18s), auto-pull real public RSS / Partner JSON deals
+        if ticks % 50 == 0:
+            res = fetch_live_rss_deals(max_items=6)
+            for d in res["deals"][:2]:
+                await _dispatch_deal_notifications(d)
+            if res["deals"] and manager.active:
+                await manager.broadcast({
+                    "event": "new_deal",
+                    "deal": _enrich_deal(res["deals"][0]),
+                    "triggered_alerts": [],
+                    "stats": get_stats(),
+                })
 
 
 @asynccontextmanager
@@ -138,9 +171,9 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="TrueDrop v3 — Real-Time Loot & Price-Drop Radar",
-    description="WebSocket live price-drop feed with direct product links, live RSS ingestion, Telegram Bot alerts, affiliate tagging, and Fake-MRP detection.",
-    version="3.0.0",
+    title="TrueDrop v3.3 — Real-Time Loot & Price-Drop Radar",
+    description="Secure public price-drop tracker with Fake-MRP filtering, WebSockets, direct product links, and Telegram alerts.",
+    version="3.3.0",
     lifespan=lifespan,
 )
 
@@ -184,6 +217,7 @@ class CustomDealRequest(BaseModel):
 class SettingsRequest(BaseModel):
     telegram_bot_token: Optional[str] = ""
     telegram_chat_id: Optional[str] = ""
+    telegram_channel_url: Optional[str] = ""
     amazon_tag: Optional[str] = ""
     flipkart_affid: Optional[str] = ""
     myntra_utm: Optional[str] = ""
@@ -193,7 +227,7 @@ class SettingsRequest(BaseModel):
 def home():
     index_path = STATIC_DIR / "index.html"
     if not index_path.exists():
-        return HTMLResponse("<h1>TrueDrop v3 API running. Visit <a href='/docs'>/docs</a></h1>")
+        return HTMLResponse("<h1>TrueDrop v3.3 API running. Visit <a href='/docs'>/docs</a></h1>")
     return FileResponse(str(index_path))
 
 
@@ -201,7 +235,7 @@ def home():
 def health():
     return {
         "status": "ok",
-        "version": "3.0.0",
+        "version": "3.3.0",
         "auto_feed_enabled": AUTO_FEED_ENABLED,
         "connected_clients": len(manager.active),
         "expire_vote_threshold": EXPIRE_VOTE_THRESHOLD,
@@ -209,49 +243,65 @@ def health():
     }
 
 
-@app.get("/api/stats")
-def api_stats():
-    return get_stats()
-
-
-@app.get("/api/settings")
-def api_get_settings():
+@app.get("/api/public-config")
+def api_public_config():
+    """Safe read-only info exposed to all public visitors (ZERO secrets)."""
     return {
-        "telegram_configured": bool(RUNTIME_CONFIG["telegram_bot_token"] and RUNTIME_CONFIG["telegram_chat_id"]),
-        "telegram_chat_id": RUNTIME_CONFIG["telegram_chat_id"],
-        "amazon_tag": RUNTIME_CONFIG["amazon_tag"],
-        "flipkart_affid": RUNTIME_CONFIG["flipkart_affid"],
-        "myntra_utm": RUNTIME_CONFIG["myntra_utm"],
+        "telegram_channel_url": RUNTIME_CONFIG["telegram_channel_url"],
+        "telegram_active": bool(RUNTIME_CONFIG["telegram_bot_token"] and RUNTIME_CONFIG["telegram_chat_id"]),
+        "admin_protected": bool(_admin_password()),
+        "auto_feed_enabled": AUTO_FEED_ENABLED,
+        "providers": get_provider_status(),
+    }
+
+
+@app.post("/api/admin/verify")
+def api_admin_verify(x_admin_key: Optional[str] = Header(default=None)):
+    require_admin(x_admin_key)
+    return {
+        "ok": True,
+        "settings": {
+            "telegram_configured": bool(RUNTIME_CONFIG["telegram_bot_token"] and RUNTIME_CONFIG["telegram_chat_id"]),
+            "telegram_channel_url": RUNTIME_CONFIG["telegram_channel_url"],
+            "amazon_tag": RUNTIME_CONFIG["amazon_tag"],
+            "flipkart_affid": RUNTIME_CONFIG["flipkart_affid"],
+            "myntra_utm": RUNTIME_CONFIG["myntra_utm"],
+        },
+        "auto_feed_enabled": AUTO_FEED_ENABLED,
     }
 
 
 @app.post("/api/settings")
-def api_save_settings(req: SettingsRequest):
-    if req.telegram_bot_token is not None and req.telegram_bot_token.strip():
+def api_save_settings(req: SettingsRequest, x_admin_key: Optional[str] = Header(default=None)):
+    require_admin(x_admin_key)
+    if req.telegram_bot_token and req.telegram_bot_token.strip():
         RUNTIME_CONFIG["telegram_bot_token"] = req.telegram_bot_token.strip()
-    if req.telegram_chat_id is not None:
+    if req.telegram_chat_id and req.telegram_chat_id.strip():
         RUNTIME_CONFIG["telegram_chat_id"] = req.telegram_chat_id.strip()
+    if req.telegram_channel_url is not None:
+        RUNTIME_CONFIG["telegram_channel_url"] = req.telegram_channel_url.strip()
     if req.amazon_tag is not None:
         RUNTIME_CONFIG["amazon_tag"] = req.amazon_tag.strip()
     if req.flipkart_affid is not None:
         RUNTIME_CONFIG["flipkart_affid"] = req.flipkart_affid.strip()
     if req.myntra_utm is not None:
         RUNTIME_CONFIG["myntra_utm"] = req.myntra_utm.strip()
-    return {"saved": True, "settings": api_get_settings()}
+    return {"saved": True, "public_config": api_public_config()}
 
 
 @app.post("/api/telegram/test")
-def api_test_telegram():
+def api_test_telegram(x_admin_key: Optional[str] = Header(default=None)):
+    require_admin(x_admin_key)
     return send_telegram_message(
-        "<b>TrueDrop v3 Connected!</b>\nInstant loot alerts are active on this Telegram chat.",
+        "<b>TrueDrop v3.3 Connected!</b>\nInstant loot alerts are active on this Telegram chat.",
         bot_token=RUNTIME_CONFIG["telegram_bot_token"] or None,
         chat_id=RUNTIME_CONFIG["telegram_chat_id"] or None,
     )
 
 
 @app.post("/api/fetch-live")
-async def api_fetch_live():
-    """Fetch real deals from configured public RSS deal feeds (fallback-safe)."""
+async def api_fetch_live(x_admin_key: Optional[str] = Header(default=None)):
+    require_admin(x_admin_key)
     result = fetch_live_rss_deals(max_items=6)
     enriched_deals = [_enrich_deal(d) for d in result["deals"]]
     if enriched_deals:
@@ -270,11 +320,17 @@ async def api_fetch_live():
     }
 
 
+@app.get("/api/stats")
+def api_stats():
+    return get_stats()
+
+
 @app.get("/api/deals")
 def api_deals(
     store: Optional[str] = Query("ALL"),
     category: Optional[str] = Query("ALL"),
     verdict: Optional[str] = Query("ALL"),
+    source_filter: Optional[str] = Query("ALL"),
     search: Optional[str] = Query(""),
     sort_by: str = Query("newest", pattern="^(newest|score|drop|price_low)$"),
     include_expired: bool = Query(False),
@@ -284,15 +340,13 @@ def api_deals(
         store=store,
         category=category,
         verdict=verdict,
+        source_filter=source_filter,
         search=search,
         sort_by=sort_by,
         include_expired=include_expired,
         limit=limit,
     )
-    return {
-        "deals": [_enrich_deal(d) for d in deals],
-        "stats": get_stats(),
-    }
+    return {"deals": [_enrich_deal(d) for d in deals], "stats": get_stats()}
 
 
 @app.post("/api/deals/custom")
@@ -313,18 +367,19 @@ async def api_add_custom_deal(req: CustomDealRequest):
         "current_price": float(req.current_price),
         "listed_mrp": float(req.listed_mrp),
         "history_snapshot": history + [float(req.current_price)],
+        "source_type": "USER",
         **analysis,
     })
     enriched = _enrich_deal(deal)
     alerts = match_and_log_alerts(enriched)
-    tg = await _dispatch_deal_notifications(enriched)
+    await _dispatch_deal_notifications(enriched)
     await manager.broadcast({
         "event": "new_deal",
         "deal": enriched,
         "triggered_alerts": alerts,
         "stats": get_stats(),
     })
-    return {"deal": enriched, "triggered_alerts": alerts, "telegram": tg, "stats": get_stats()}
+    return {"deal": enriched, "triggered_alerts": alerts, "stats": get_stats()}
 
 
 @app.post("/api/deals/{deal_id}/vote")
@@ -338,28 +393,34 @@ async def api_vote_deal(deal_id: int, req: VoteRequest):
 
 
 @app.post("/api/simulate")
-async def api_simulate(scenario: Optional[str] = Query(None, pattern="^(loot|good|fake_mrp)$")):
+async def api_simulate(
+    scenario: Optional[str] = Query(None, pattern="^(loot|good|fake_mrp)$"),
+    x_admin_key: Optional[str] = Header(default=None),
+):
+    require_admin(x_admin_key)
     deal, alerts = generate_live_tick(force_scenario=scenario)
     enriched = _enrich_deal(deal)
-    tg = await _dispatch_deal_notifications(enriched)
+    await _dispatch_deal_notifications(enriched)
     await manager.broadcast({
         "event": "new_deal",
         "deal": enriched,
         "triggered_alerts": alerts,
         "stats": get_stats(),
     })
-    return {"deal": enriched, "triggered_alerts": alerts, "telegram": tg, "stats": get_stats()}
+    return {"deal": enriched, "triggered_alerts": alerts, "stats": get_stats()}
 
 
 @app.post("/api/reset-demo")
-async def api_reset_demo():
+async def api_reset_demo(x_admin_key: Optional[str] = Header(default=None)):
+    require_admin(x_admin_key)
     seed_catalog_if_empty(force_reset=True)
     await manager.broadcast({"event": "reset", "stats": get_stats()})
     return {"reset": True, "stats": get_stats()}
 
 
 @app.post("/api/toggle-feed")
-def api_toggle_feed():
+def api_toggle_feed(x_admin_key: Optional[str] = Header(default=None)):
+    require_admin(x_admin_key)
     global AUTO_FEED_ENABLED
     AUTO_FEED_ENABLED = not AUTO_FEED_ENABLED
     return {"auto_feed_enabled": AUTO_FEED_ENABLED}
@@ -386,7 +447,8 @@ def api_create_alert(req: AlertRequest):
 
 
 @app.delete("/api/alerts/{alert_id}")
-def api_delete_alert(alert_id: int):
+def api_delete_alert(alert_id: int, x_admin_key: Optional[str] = Header(default=None)):
+    require_admin(x_admin_key)
     ok = delete_alert(alert_id)
     if not ok:
         raise HTTPException(status_code=404, detail="Alert rule not found")

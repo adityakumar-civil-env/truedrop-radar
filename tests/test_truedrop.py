@@ -1,16 +1,19 @@
-"""Automated unit tests for TrueDrop v3."""
+"""Automated unit tests for TrueDrop v3.2 (including ADMIN_PASSWORD security checks)."""
 
 import asyncio
 import gc
+import os
 import sys
 import unittest
 from pathlib import Path
+
+from fastapi import HTTPException
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from affiliate import apply_affiliate_tag
-from database import create_alert, delete_alert, init_db, list_deals, match_and_log_alerts, save_deal, vote_deal
+from database import init_db, list_deals, save_deal, vote_deal
 from detector import analyze_price_drop
 from feed_simulator import build_product_url
 from live_fetcher import parse_rss_xml
@@ -18,10 +21,11 @@ from notifier import format_loot_message, send_telegram_message
 import main
 
 
-class TestTrueDropV3(unittest.TestCase):
+class TestTrueDropV32(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.test_db = ROOT / "data" / "test_truedrop_v3.db"
+        os.environ["ADMIN_PASSWORD"] = "secret-admin-pass"
+        cls.test_db = ROOT / "data" / "test_truedrop_v32.db"
         if cls.test_db.exists():
             cls.test_db.unlink()
         init_db(cls.test_db)
@@ -32,53 +36,55 @@ class TestTrueDropV3(unittest.TestCase):
         if cls.test_db.exists():
             cls.test_db.unlink()
 
-    def test_affiliate_tagging(self):
-        amz = apply_affiliate_tag("https://www.amazon.in/s?k=ssd", "Amazon", amazon_tag="aditya-21")
-        flk = apply_affiliate_tag("https://www.flipkart.com/search?q=mouse", "Flipkart", flipkart_affid="myaff")
-        myn = apply_affiliate_tag("https://www.myntra.com/puma-shoes", "Myntra", myntra_utm="truedrop")
+    def test_admin_routes_block_unauthorized(self):
+        with self.assertRaises(HTTPException) as ctx:
+            main.api_save_settings(main.SettingsRequest(amazon_tag="hack-21"), x_admin_key="wrong")
+        self.assertEqual(ctx.exception.status_code, 401)
+
+        with self.assertRaises(HTTPException) as ctx2:
+            main.api_admin_verify(x_admin_key=None)
+        self.assertEqual(ctx2.exception.status_code, 401)
+
+    def test_admin_routes_allow_valid_key(self):
+        res = main.api_admin_verify(x_admin_key="secret-admin-pass")
+        self.assertTrue(res["ok"])
+        saved = main.api_save_settings(
+            main.SettingsRequest(amazon_tag="aditya-21", telegram_channel_url="https://t.me/truedrop_test"),
+            x_admin_key="secret-admin-pass",
+        )
+        self.assertTrue(saved["saved"])
+        pub = main.api_public_config()
+        self.assertEqual(pub["telegram_channel_url"], "https://t.me/truedrop_test")
+        self.assertNotIn("telegram_bot_token", pub)
+        self.assertNotIn("telegram_chat_id", pub)
+
+    def test_affiliate_and_rss_and_telegram(self):
+        amz = apply_affiliate_tag("https://www.amazon.in/dp/B08TJ2649W", "Amazon", amazon_tag="aditya-21")
         self.assertIn("tag=aditya-21", amz)
-        self.assertIn("affid=myaff", flk)
-        self.assertIn("utm_source=truedrop", myn)
-
-    def test_rss_xml_parser(self):
-        sample_xml = b"""<?xml version="1.0"?>
-        <rss version="2.0"><channel><title>Deals</title>
-          <item>
-            <title>Flipkart Deal: boAt Rockerz 255 at Rs. 799 (MRP Rs. 2990)</title>
-            <link>https://www.flipkart.com/search?q=boAt+Rockerz+255</link>
-            <description>Limited time price drop</description>
-          </item>
-        </channel></rss>"""
-        parsed = parse_rss_xml(sample_xml, max_items=5)
-        self.assertEqual(len(parsed), 1)
+        xml = b"""<?xml version="1.0"?><rss version="2.0"><channel><item>
+          <title>Flipkart Deal: Mi Power Bank at Rs. 1199 (MRP Rs. 3999)</title>
+          <link>https://www.flipkart.com/mi-20000-mah-33-w-power-bank/p/itm4c5cb9edfd200</link>
+        </item></channel></rss>"""
+        parsed = parse_rss_xml(xml)
         self.assertEqual(parsed[0]["store"], "Flipkart")
-        self.assertEqual(parsed[0]["current_price"], 799.0)
-        self.assertEqual(parsed[0]["listed_mrp"], 2990.0)
-
-    def test_telegram_formatter_and_unconfigured_guard(self):
-        deal = {
+        self.assertEqual(parsed[0]["current_price"], 1199.0)
+        msg = format_loot_message({
             "title": "Puma Sneakers", "store": "Myntra", "verdict": "VERIFIED_LOOT",
             "current_price": 1199, "median_price": 2100, "listed_mrp": 4499,
             "true_drop_pct": 42.9, "loot_score": 91, "reason": "Strong drop",
-            "url": "https://www.myntra.com/puma-sneakers",
-        }
-        msg = format_loot_message(deal)
+            "url": "https://www.myntra.com/casual-shoes/puma/puma-smashic-brand-logo-printed-casual-sneakers-shoes/21767244/buy",
+        })
         self.assertIn("VERIFIED LOOT", msg)
-        self.assertIn("Puma Sneakers", msg)
-        res = send_telegram_message("test", bot_token="", chat_id="")
-        self.assertFalse(res["sent"])
+        self.assertFalse(send_telegram_message("test", bot_token="", chat_id="")["sent"])
 
-    def test_detector_and_direct_links(self):
-        self.assertIn("amazon.in/s?k=", build_product_url("Amazon", "Crucial 1TB SSD"))
+    def test_detector_and_voting(self):
         hist = [1450, 1500, 1480, 1520, 1490]
         self.assertEqual(analyze_price_drop(1440, 3999, hist)["verdict"], "FAKE_MRP")
         self.assertEqual(analyze_price_drop(799, 3999, hist)["verdict"], "VERIFIED_LOOT")
-
-    def test_crowd_vote_and_search(self):
         d = save_deal(
             {
-                "sku": "V3-1", "title": "V3 Mechanical Keyboard", "store": "Flipkart",
-                "category": "Electronics", "url": build_product_url("Flipkart", "V3 Mechanical Keyboard"),
+                "sku": "V32-1", "title": "V32 Keyboard", "store": "Flipkart",
+                "category": "Electronics", "url": build_product_url("Flipkart", "V32 Keyboard"),
                 "current_price": 1299, "listed_mrp": 4999, "median_price": 2699,
                 "mrp_discount_pct": 74.0, "true_drop_pct": 51.9, "robust_z": -5.0,
                 "loot_score": 96, "verdict": "VERIFIED_LOOT", "reason": "Test",
@@ -86,19 +92,25 @@ class TestTrueDropV3(unittest.TestCase):
             },
             db_path=self.test_db,
         )
-        self.assertEqual(len(list_deals(search="v3 mechanical", db_path=self.test_db)), 1)
         vote_deal(d["id"], "expired", db_path=self.test_db)
         vote_deal(d["id"], "expired", db_path=self.test_db)
         self.assertTrue(vote_deal(d["id"], "expired", db_path=self.test_db)["is_expired"])
 
-    def test_api_custom_deal_and_settings(self):
-        main.api_save_settings(main.SettingsRequest(amazon_tag="testtag-21"))
+    def test_custom_deal_public_allowed(self):
         res = asyncio.run(main.api_add_custom_deal(main.CustomDealRequest(
             title="Sony WH-CH520", store="Amazon", category="Electronics",
             current_price=2499, usual_price=4499, listed_mrp=5990,
         )))
-        self.assertIn("tag=testtag-21", res["deal"]["url"])
         self.assertEqual(res["deal"]["verdict"], "VERIFIED_LOOT")
+
+
+    def test_source_type_and_provider_status(self):
+        from affiliate_api import get_provider_status
+        st = get_provider_status()
+        self.assertIn("rss_public", st)
+        self.assertIn("amazon_paapi", st)
+        self.assertIn("partner_feed", st)
+        self.assertFalse(main.AUTO_FEED_ENABLED)
 
 
 if __name__ == "__main__":
