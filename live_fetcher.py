@@ -1,7 +1,7 @@
 """
-TrueDrop v3.3 - Live RSS / Public Deal Feed Fetcher
-Parses standard RSS/Atom XML deal feeds and tags every item honestly as LIVE_RSS.
-Includes title/SKU deduplication so repeated polls never spam the feed or Telegram.
+TrueDrop v4.0 - Live RSS / Atom Public Deal Feed Fetcher
+Supports both RSS 2.0 (<item>) and Atom (<entry>) feeds, tries DesiDime RSS + Atom,
+and logs fetch results/errors directly to stdout so they appear in Render Logs.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from feed_simulator import build_product_url
 
 DEFAULT_RSS_URLS = [
     "https://www.desidime.com/deals.rss",
+    "https://www.desidime.com/posts.atom",
 ]
 
 PRICE_RE = re.compile(r"(?:₹|Rs\.?|INR)\s*([0-9][0-9,]{1,7})", re.IGNORECASE)
@@ -52,18 +53,37 @@ def _stable_sku(prefix: str, title: str, url: str) -> str:
     return f"{prefix}-{digest}"
 
 
+def _local_tag(tag: str) -> str:
+    return tag.split("}", 1)[-1] if "}" in tag else tag
+
+
 def parse_rss_xml(xml_bytes: bytes, max_items: int = 10) -> List[Dict]:
     root = ET.fromstring(xml_bytes)
-    items = root.findall(".//item")[:max_items]
+    entries = [el for el in root.iter() if _local_tag(el.tag) in ("item", "entry")][:max_items]
     parsed = []
-    for item in items:
-        title = (item.findtext("title") or "").strip()
-        link = (item.findtext("link") or "").strip()
-        desc = (item.findtext("description") or "").strip()
+    for entry in entries:
+        title = ""
+        link = ""
+        desc = ""
+        for child in entry:
+            ctag = _local_tag(child.tag)
+            if ctag == "title" and child.text:
+                title = child.text.strip()
+            elif ctag == "link":
+                href = (child.attrib.get("href") or "").strip()
+                txt = (child.text or "").strip()
+                if href.startswith("http"):
+                    link = href
+                elif txt.startswith("http"):
+                    link = txt
+            elif ctag in ("description", "summary", "content") and child.text:
+                desc = f"{desc} {child.text.strip()}".strip()
         if not title:
             continue
         prices = _extract_prices(f"{title} {desc}")
-        current_price = prices[0] if prices else 999.0
+        if not prices:
+            continue
+        current_price = prices[0]
         listed_mrp = max(prices) if len(prices) >= 2 else round(current_price * 2.0, 0)
         usual_price = round(current_price * 1.4, 0)
         store = _detect_store(f"{title} {desc}", link)
@@ -107,33 +127,40 @@ def _store_candidates(candidates: List[Dict]) -> List[dict]:
     return saved
 
 
-def fetch_live_rss_deals(rss_urls: List[str] | None = None, max_items: int = 8, timeout: int = 8) -> Dict:
+def fetch_live_rss_deals(rss_urls: List[str] | None = None, max_items: int = 8, timeout: int = 10) -> Dict:
     env_urls = os.getenv("DEAL_RSS_URLS", "").strip()
     urls = rss_urls or ([u.strip() for u in env_urls.split(",") if u.strip()] if env_urls else DEFAULT_RSS_URLS)
 
     saved: List[dict] = []
     errors: List[str] = []
 
-    # 1. Try official partner JSON feed if configured
     try:
         partner_items = fetch_partner_json_feed(timeout=timeout)
+        print(f"[TrueDrop] partner_feed returned {len(partner_items)} priced items")
         if partner_items:
             saved.extend(_store_candidates(partner_items))
     except Exception as e:
-        errors.append(f"partner_feed: {e}")
+        msg = f"partner_feed: {e}"
+        print(f"[TrueDrop ERROR] {msg}")
+        errors.append(msg)
 
-    # 2. Fetch public RSS feeds
     for url in urls:
         try:
             req = urllib.request.Request(
                 url,
-                headers={"User-Agent": "TrueDrop-Radar/3.3 (+https://github.com/adityakumar-civil-env/truedrop-radar)"},
+                headers={
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
+                    "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml, */*",
+                },
             )
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 raw = resp.read()
             candidates = parse_rss_xml(raw, max_items=max_items)
+            print(f"[TrueDrop] {url} -> {len(candidates)} priced candidates")
             saved.extend(_store_candidates(candidates))
         except Exception as e:
-            errors.append(f"{url}: {e}")
+            msg = f"{url}: {e}"
+            print(f"[TrueDrop ERROR] {msg}")
+            errors.append(msg)
 
     return {"fetched_count": len(saved), "deals": saved, "errors": errors}
