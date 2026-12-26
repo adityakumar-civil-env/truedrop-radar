@@ -75,6 +75,8 @@ def notify_deal_if_loot(
     chat_id: Optional[str] = None,
     min_score: int = 75,
 ) -> Dict:
+    if deal.get("source_type") == "DEMO":
+        return {"sent": False, "reason": "Skipped DEMO deal (only real LIVE/USER deals sent to Telegram)."}
     if deal.get("verdict") != "VERIFIED_LOOT" or deal.get("loot_score", 0) < min_score:
         return {"sent": False, "reason": "Below loot alert threshold."}
     msg = format_loot_message(deal)

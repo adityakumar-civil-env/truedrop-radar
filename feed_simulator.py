@@ -1,5 +1,5 @@
 """
-TrueDrop v3.1 - Simulated Real-Time Amazon / Flipkart / Myntra Price Feed
+TrueDrop v4.0 - Simulated Real-Time Amazon / Flipkart / Myntra Price Feed
 Every catalog item maps to a real, direct SINGLE-PRODUCT page URL (/dp/, /p/, /buy).
 """
 
@@ -51,7 +51,7 @@ CATALOG: List[Dict] = [
     },
     {
         "sku": "AMZ-SSD-02",
-        "title": "Crucial P3 Plus 1TB NVMe M.2 SSD",
+        "title": "Samsung 980 SSD 1TB NVMe M.2",
         "store": "Amazon",
         "category": "Electronics",
         "listed_mrp": 9800,

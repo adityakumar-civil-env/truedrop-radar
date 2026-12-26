@@ -336,7 +336,7 @@
     </div>
 
     <footer>
-      TrueDrop &middot; Independent real-time price-drop tracker &middot; Direct product links open Amazon.in, Flipkart &amp; Myntra. Prices &amp; stock may change on store pages.
+      TrueDrop v4.0 &middot; Real-time price-drop tracker &amp; Fake-MRP filter. Direct links open Amazon.in, Flipkart &amp; Myntra; live prices &amp; availability may vary.<br><strong>Affiliate Disclosure:</strong> As an Amazon Associate I earn from qualifying purchases.
     </footer>
   </div>
 
@@ -355,6 +355,7 @@
       </div>
 
       <div id="admin-panel-view" style="display:none;" class="form-grid">
+        <div id="adm-providers" style="font-size:0.74rem;color:#cbd5e1;background:#0b1220;border:1px solid var(--border);border-radius:8px;padding:8px 10px;">Loading data sources…</div>
         <div><label>Public Telegram Join URL (shown to users)</label><input id="adm-channel-url" type="url" placeholder="https://t.me/YourLootChannel" style="width:100%"></div>
         <div><label>Telegram Bot Token (leave blank to keep current)</label><input id="adm-token" type="password" placeholder="Update token…" style="width:100%"></div>
         <div><label>Telegram Chat / Channel ID</label><input id="adm-chat" type="text" placeholder="-1001234567890" style="width:100%"></div>
@@ -388,6 +389,15 @@
     let unseenLoots = 0;
     window.addEventListener('focus', () => { unseenLoots = 0; document.title = 'TrueDrop — Verified Real-Time Price Drops & Fake-MRP Filter'; });
 
+    function esc(s) {
+      return String(s ?? '').replace(/[&<>"']/g, c => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }[c]));
+    }
+    function safeUrl(u) {
+      const s = String(u ?? '').trim();
+      return (s.startsWith('https://') || s.startsWith('http://')) ? s : '#';
+    }
     function money(v) { return '₹' + Math.round(Number(v)).toLocaleString('en-IN'); }
 
     function showToast(msg) {
@@ -410,8 +420,8 @@
       return `https://www.google.com/search?tbm=shop&q=${encodeURIComponent(title)}`;
     }
 
-    function copyShare(title, store, price, median, url) {
-      const txt = `LOOT ALERT (${store}): ${title}\nPrice: ${money(price)} (Usually ${money(median)})\nDirect Link: ${url}`;
+    function copyShare(btn) {
+      const txt = `LOOT ALERT (${btn.dataset.store}): ${btn.dataset.title}\nPrice: ${money(btn.dataset.price)} (Usually ${money(btn.dataset.median)})\nDirect Link: ${btn.dataset.url}`;
       navigator.clipboard.writeText(txt).then(() => showToast('Deal message copied for WhatsApp/Telegram!'));
     }
 
@@ -441,8 +451,8 @@
       const saveAmt = Math.round(d.median_price - d.current_price);
       const saveBadge = saveAmt > 100 && d.verdict !== 'FAKE_MRP'
         ? `<span class="save-pill">Save ${money(saveAmt)}</span>` : '';
-      const safeTitle = d.title.replace(/'/g, "\\'");
-      const safeUrl = d.url.replace(/'/g, "\\'");
+      const safeTitle = esc(d.title);
+      const safeLink = esc(safeUrl(d.url));
 
       return `
         <div class="deal-card ${d.verdict}" id="deal-${d.id}">
@@ -450,14 +460,14 @@
             <div style="flex:1;min-width:220px;">
               <div class="badges">
                 <span class="tag ${d.verdict}">${verdictLabel(d.verdict)}</span>
-                <span class="tag store-${d.store}">${d.store}</span>
-                <span class="tag">${d.category}</span>
+                <span class="tag store-${esc(d.store)}">${esc(d.store)}</span>
+                <span class="tag">${esc(d.category)}</span>
                 <span class="tag ${d.source_type === 'DEMO' ? 'src-DEMO' : 'src-LIVE'}">${d.source_type === 'DEMO' ? 'DEMO PRICE' : (d.source_type === 'USER' ? 'USER VERIFIED' : 'LIVE')}</span>
                 <span class="tag">Score ${d.loot_score}/100</span>
                 ${expTag}
               </div>
-              <a class="deal-title" href="${d.url}" target="_blank" rel="noopener">${d.title} ↗</a>
-              <div class="deal-reason">${d.reason}</div>
+              <a class="deal-title" href="${safeLink}" target="_blank" rel="noopener noreferrer">${safeTitle} ↗</a>
+              <div class="deal-reason">${esc(d.reason)}</div>
             </div>
             ${sparklineSVG(d.history_snapshot, d.verdict)}
           </div>
@@ -472,11 +482,11 @@
             <div class="actions">
               <button class="vote-btn work" onclick="vote(${d.id}, 'working')">Working (${d.working_votes})</button>
               <button class="vote-btn exp" onclick="vote(${d.id}, 'expired')">Expired (${d.expired_votes})</button>
-              <button class="act-btn" onclick="copyShare('${safeTitle}', '${d.store}', ${d.current_price}, ${d.median_price}, '${safeUrl}')">Copy Share</button>
+              <button class="act-btn" onclick="copyShare(this)" data-title="${safeTitle}" data-store="${esc(d.store)}" data-price="${d.current_price}" data-median="${d.median_price}" data-url="${safeLink}">Copy Share</button>
             </div>
             <div class="actions">
               <a class="act-btn" href="${compareUrl(d.title)}" target="_blank" rel="noopener">Compare Price</a>
-              <a class="act-btn primary" href="${d.url}" target="_blank" rel="noopener">View on ${d.store} ↗</a>
+              <a class="act-btn primary" href="${safeLink}" target="_blank" rel="noopener noreferrer">View on ${esc(d.store)} ↗</a>
             </div>
           </div>
         </div>`;
@@ -532,6 +542,8 @@
         updateStats(data.stats);
         loadDeals();
         if (data.deal.is_expired) showToast(`Deal auto-hidden after ${data.deal.expired_votes} expired votes.`);
+      } else {
+        showToast(data.detail || 'Could not record vote.');
       }
     }
 
@@ -566,11 +578,11 @@
       const data = await res.json();
       document.getElementById('alerts-list').innerHTML = data.alerts.map(a => `
         <div class="alert-item">
-          <div><strong>${a.label}</strong><br><span style="color:#94a3b8">${a.store} · ${a.category} · ≥${a.min_true_drop_pct}%${a.max_price ? ' · ≤' + money(a.max_price) : ''}</span></div>
+          <div><strong>${esc(a.label)}</strong><br><span style="color:#94a3b8">${esc(a.store)} · ${esc(a.category)} · ≥${a.min_true_drop_pct}%${a.max_price ? ' · ≤' + money(a.max_price) : ''}</span></div>
         </div>`).join('');
       const trig = document.getElementById('triggered-list');
       trig.innerHTML = data.triggered.length
-        ? data.triggered.map(t => `<div class="trig-item">${t.message}</div>`).join('')
+        ? data.triggered.map(t => `<div class="trig-item">${esc(t.message)}</div>`).join('')
         : '<p style="font-size:0.78rem;color:#94a3b8;">Matching drops appear here in real time.</p>';
     }
 
@@ -625,7 +637,10 @@
       document.getElementById('adm-amz').value = data.settings.amazon_tag || '';
       document.getElementById('adm-flk').value = data.settings.flipkart_affid || '';
       document.getElementById('adm-myn').value = data.settings.myntra_utm || '';
-      document.getElementById('adm-feed-btn').textContent = 'Auto Feed: ' + (data.auto_feed_enabled ? 'ON' : 'OFF');
+      document.getElementById('adm-feed-btn').textContent = 'Demo Auto Feed: ' + (data.auto_feed_enabled ? 'ON' : 'OFF');
+      if (data.providers) {
+        document.getElementById('adm-providers').innerHTML = Object.values(data.providers).map(p => `${p.configured ? '🟢' : '⚪'} <strong>${esc(p.label)}</strong>: ${p.configured ? 'Connected' : 'Not configured'}`).join('<br>');
+      }
     }
 
     async function saveAdminSettings() {

@@ -1,5 +1,5 @@
 """
-TrueDrop v3.3 - Public-Ready Real-Time Loot & Price-Drop Radar
+TrueDrop v4.0 - Public-Ready Real-Time Loot & Price-Drop Radar
 Security hardened with ADMIN_PASSWORD protection on all admin/settings/destructive routes,
 plus public Telegram Join URL so visitors can subscribe safely without seeing admin fields.
 """
@@ -16,7 +16,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from fastapi import FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -109,6 +109,7 @@ class ConnectionManager:
 
 manager = ConnectionManager()
 AUTO_FEED_ENABLED = False
+VOTE_COOLDOWN: Dict[str, float] = {}
 
 
 def _upgrade_legacy_urls() -> None:
@@ -117,6 +118,8 @@ def _upgrade_legacy_urls() -> None:
         for r in rows:
             if r["sku"] in SKU_DIRECT_URL and r["url"] != SKU_DIRECT_URL[r["sku"]]:
                 conn.execute("UPDATE deals SET url = ? WHERE id = ?", (SKU_DIRECT_URL[r["sku"]], r["id"]))
+            if r["sku"] == "AMZ-SSD-02":
+                conn.execute("UPDATE deals SET title = ? WHERE id = ?", ("Samsung 980 SSD 1TB NVMe M.2", r["id"]))
 
 
 async def _dispatch_deal_notifications(deal: dict) -> dict:
@@ -171,9 +174,9 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="TrueDrop v3.3 — Real-Time Loot & Price-Drop Radar",
+    title="TrueDrop v4.0 — Real-Time Loot & Price-Drop Radar",
     description="Secure public price-drop tracker with Fake-MRP filtering, WebSockets, direct product links, and Telegram alerts.",
-    version="3.3.0",
+    version="4.0.0",
     lifespan=lifespan,
 )
 
@@ -227,7 +230,7 @@ class SettingsRequest(BaseModel):
 def home():
     index_path = STATIC_DIR / "index.html"
     if not index_path.exists():
-        return HTMLResponse("<h1>TrueDrop v3.3 API running. Visit <a href='/docs'>/docs</a></h1>")
+        return HTMLResponse("<h1>TrueDrop v4.0 API running. Visit <a href='/docs'>/docs</a></h1>")
     return FileResponse(str(index_path))
 
 
@@ -235,7 +238,7 @@ def home():
 def health():
     return {
         "status": "ok",
-        "version": "3.3.0",
+        "version": "4.0.0",
         "auto_feed_enabled": AUTO_FEED_ENABLED,
         "connected_clients": len(manager.active),
         "expire_vote_threshold": EXPIRE_VOTE_THRESHOLD,
@@ -268,6 +271,7 @@ def api_admin_verify(x_admin_key: Optional[str] = Header(default=None)):
             "myntra_utm": RUNTIME_CONFIG["myntra_utm"],
         },
         "auto_feed_enabled": AUTO_FEED_ENABLED,
+        "providers": get_provider_status(),
     }
 
 
@@ -293,7 +297,7 @@ def api_save_settings(req: SettingsRequest, x_admin_key: Optional[str] = Header(
 def api_test_telegram(x_admin_key: Optional[str] = Header(default=None)):
     require_admin(x_admin_key)
     return send_telegram_message(
-        "<b>TrueDrop v3.3 Connected!</b>\nInstant loot alerts are active on this Telegram chat.",
+        "<b>TrueDrop v4.0 Connected!</b>\nInstant loot alerts are active on this Telegram chat.",
         bot_token=RUNTIME_CONFIG["telegram_bot_token"] or None,
         chat_id=RUNTIME_CONFIG["telegram_chat_id"] or None,
     )
@@ -383,7 +387,13 @@ async def api_add_custom_deal(req: CustomDealRequest):
 
 
 @app.post("/api/deals/{deal_id}/vote")
-async def api_vote_deal(deal_id: int, req: VoteRequest):
+async def api_vote_deal(deal_id: int, req: VoteRequest, request: Request):
+    client_ip = request.client.host if request and request.client else "local"
+    vkey = f"{client_ip}:{deal_id}"
+    now = time.time()
+    if now - VOTE_COOLDOWN.get(vkey, 0.0) < 30.0:
+        raise HTTPException(status_code=429, detail="You already voted on this deal recently.")
+    VOTE_COOLDOWN[vkey] = now
     updated = vote_deal(deal_id, req.vote_type)
     if not updated:
         raise HTTPException(status_code=404, detail="Deal not found")

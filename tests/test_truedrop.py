@@ -113,5 +113,21 @@ class TestTrueDropV32(unittest.TestCase):
         self.assertFalse(main.AUTO_FEED_ENABLED)
 
 
+    def test_demo_blocked_from_telegram_and_ssd_fixed(self):
+        from notifier import notify_deal_if_loot
+        from feed_simulator import CATALOG
+        demo_deal = {
+            "title": "Demo Item", "store": "Amazon", "verdict": "VERIFIED_LOOT",
+            "loot_score": 99, "source_type": "DEMO", "url": "https://www.amazon.in/dp/B08TJ2649W",
+            "current_price": 500, "median_price": 2000, "listed_mrp": 4000,
+            "true_drop_pct": 75.0, "reason": "Demo",
+        }
+        res = notify_deal_if_loot(demo_deal, bot_token="fake", chat_id="123")
+        self.assertFalse(res["sent"])
+        self.assertIn("DEMO", res["reason"])
+        ssd = next(x for x in CATALOG if x["sku"] == "AMZ-SSD-02")
+        self.assertIn("Samsung 980", ssd["title"])
+
+
 if __name__ == "__main__":
     unittest.main()
