@@ -1,9 +1,9 @@
 """
 TrueDrop v4.0 - Pluggable Official Affiliate & Partner Product API Adapter
-Clean provider interface ready for:
-  - Amazon Product Advertising API (PA-API 5.0)
-  - Cuelinks API v3 / EarnKaro / Custom Partner JSON Feeds
-Reports live status honestly without faking live prices.
+Verified schema support for:
+  - Cuelinks API v3 (/pub_api/v3/offers: original_price, discount_price, categories, campaign_name, tracking_url)
+  - Generic Partner JSON Feeds (current_price / listed_mrp / url)
+  - Amazon PA-API 5.0 status tracking
 """
 
 from __future__ import annotations
@@ -29,6 +29,37 @@ def _extract_prices(text: str) -> List[float]:
     return vals
 
 
+def _to_float(val) -> float | None:
+    if val is None or val == "":
+        return None
+    try:
+        cleaned = str(val).replace(",", "").replace("₹", "").strip()
+        num = float(cleaned)
+        return num if num > 0 else None
+    except (ValueError, TypeError):
+        return None
+
+
+def _pick_category(raw_cat, title: str) -> str:
+    if isinstance(raw_cat, list) and raw_cat:
+        first = raw_cat[0]
+        if isinstance(first, dict) and first.get("name"):
+            return str(first["name"]).strip()
+        if isinstance(first, str) and first.strip():
+            return first.strip()
+    elif isinstance(raw_cat, dict) and raw_cat.get("name"):
+        return str(raw_cat["name"]).strip()
+    elif isinstance(raw_cat, str) and raw_cat.strip():
+        return raw_cat.strip()
+
+    t = title.lower()
+    if any(k in t for k in ("shampoo", "lip", "cream", "serum", "beauty", "skin", "hair", "tint")):
+        return "Beauty"
+    if any(k in t for k in ("shirt", "jeans", "shoe", "sneaker", "dress", "kurta", "jacket", "bag")):
+        return "Fashion"
+    return "Electronics"
+
+
 def get_provider_status() -> Dict[str, dict]:
     """Check which official live price APIs are configured via environment variables."""
     amazon_ready = bool(
@@ -47,9 +78,8 @@ def get_provider_status() -> Dict[str, dict]:
 
 def fetch_partner_json_feed(timeout: int = 10) -> List[Dict]:
     """
-    Fetch normalized deals from a configured partner/affiliate JSON endpoint
-    (e.g. Cuelinks API v3, EarnKaro, Impact, or custom Flipkart Affiliate proxy).
-    Auto-selects 'Authorization: Token' for Cuelinks v3, 'Bearer' otherwise.
+    Fetch normalized deals from Cuelinks API v3 or any partner JSON endpoint.
+    Uses exact Cuelinks v3 fields: original_price, discount_price, tracking_url, campaign_name, categories.
     """
     feed_url = os.getenv("PARTNER_FEED_URL", "").strip()
     api_key = os.getenv("PARTNER_API_KEY", "").strip()
@@ -75,13 +105,15 @@ def fetch_partner_json_feed(timeout: int = 10) -> List[Dict]:
             raw_items = []
 
     print(f"[TrueDrop DEBUG] partner_feed raw_count={len(raw_items)}")
-    if raw_items and isinstance(raw_items[0], dict):
-        print(f"[TrueDrop DEBUG] sample_keys={list(raw_items[0].keys())}")
 
     normalized = []
     for item in raw_items:
         if not isinstance(item, dict):
             continue
+        status = str(item.get("status") or "live").lower()
+        if status in ("expired", "inactive", "paused"):
+            continue
+
         title = str(item.get("title") or item.get("name") or item.get("offer_title") or "").strip()
         desc = str(item.get("description") or item.get("offer_text") or item.get("terms") or "").strip()
         url = str(
@@ -94,31 +126,39 @@ def fetch_partner_json_feed(timeout: int = 10) -> List[Dict]:
         if not title or not url.startswith(("http://", "https://")):
             continue
 
-        raw_price = item.get("current_price") or item.get("sale_price") or item.get("price")
-        if raw_price is not None:
-            try:
-                current_price = float(raw_price)
-                listed_mrp = float(item.get("listed_mrp") or item.get("mrp") or current_price)
-            except (ValueError, TypeError):
-                continue
-        else:
+        # Exact Cuelinks v3 numeric fields first, regex fallback only if missing
+        current_price = _to_float(item.get("discount_price")) or _to_float(item.get("current_price")) or _to_float(item.get("sale_price")) or _to_float(item.get("price"))
+        listed_mrp = _to_float(item.get("original_price")) or _to_float(item.get("listed_mrp")) or _to_float(item.get("mrp"))
+
+        if current_price is None:
             prices = _extract_prices(f"{title} {desc}")
             if not prices:
                 continue
             current_price = prices[0]
-            listed_mrp = max(prices) if len(prices) >= 2 else round(current_price * 1.8, 0)
+            if listed_mrp is None:
+                listed_mrp = max(prices) if len(prices) >= 2 else round(current_price * 1.5, 0)
+        elif listed_mrp is None or listed_mrp < current_price:
+            listed_mrp = current_price
 
-        usual_price = float(item.get("usual_price", max(current_price * 1.35, listed_mrp * 0.72)))
-        store_raw = item.get("store") or item.get("merchant") or item.get("campaign_name") or ""
+        usual_price = _to_float(item.get("usual_price")) or max(current_price * 1.25, listed_mrp * 0.8)
+
+        store_raw = item.get("store") or item.get("campaign_name") or item.get("merchant") or ""
         if isinstance(store_raw, dict):
             store_raw = store_raw.get("name", "")
         store_low = f"{store_raw} {title} {url}".lower()
-        store = "Flipkart" if "flipkart" in store_low else ("Myntra" if "myntra" in store_low else (str(store_raw).strip().title() or "Amazon"))
+        if "flipkart" in store_low:
+            store = "Flipkart"
+        elif "myntra" in store_low:
+            store = "Myntra"
+        elif "amazon" in store_low:
+            store = "Amazon"
+        else:
+            store = str(store_raw).strip().title() or "Partner"
 
         normalized.append({
             "title": title[:120],
             "store": store,
-            "category": str(item.get("category", "Electronics")) if not isinstance(item.get("category"), dict) else str(item["category"].get("name", "Electronics")),
+            "category": _pick_category(item.get("categories") or item.get("category"), title),
             "url": url,
             "current_price": current_price,
             "listed_mrp": max(listed_mrp, current_price),
