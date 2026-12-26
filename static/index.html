@@ -1,0 +1,634 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TrueDrop v3 — Real-Time Loot &amp; Price-Drop Radar</title>
+  <style>
+    :root {
+      --bg: #070d19;
+      --surface: #111827;
+      --surface-2: #1e293b;
+      --border: #273449;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --green: #10b981;
+      --green-bg: rgba(16, 185, 129, 0.14);
+      --amber: #f59e0b;
+      --amber-bg: rgba(245, 158, 11, 0.14);
+      --red: #ef4444;
+      --red-bg: rgba(239, 68, 68, 0.14);
+      --blue: #38bdf8;
+      --pink: #f43f5e;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at top right, #0f172a, var(--bg) 55%);
+      color: var(--text);
+      line-height: 1.45;
+      min-height: 100vh;
+    }
+    .wrap { max-width: 1220px; margin: 0 auto; padding: 20px 16px 52px; }
+    header {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+      gap: 12px; padding-bottom: 16px; border-bottom: 1px solid var(--border); margin-bottom: 18px;
+    }
+    .brand h1 { font-size: 1.55rem; font-weight: 800; letter-spacing: -0.02em; }
+    .brand h1 span { color: var(--green); }
+    .brand p { font-size: 0.83rem; color: var(--muted); }
+    .hdr-right { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; }
+    .pill {
+      font-size: 0.75rem; font-weight: 600; padding: 5px 11px; border-radius: 999px;
+      border: 1px solid var(--border); background: var(--surface); color: var(--text);
+      display: inline-flex; align-items: center; gap: 6px; text-decoration: none;
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); box-shadow: 0 0 8px var(--green); }
+    .dot.off { background: var(--red); box-shadow: none; }
+    .btn-sm {
+      background: var(--green); color: #052e16; border: none; border-radius: 8px;
+      padding: 6px 12px; font-size: 0.77rem; font-weight: 700; cursor: pointer;
+    }
+    .btn-sm.secondary { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); }
+    .btn-sm.danger { background: var(--red-bg); color: #fca5a5; border: 1px solid rgba(239,68,68,.35); }
+    .btn-sm:hover { opacity: 0.9; }
+
+    .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 18px; }
+    @media (max-width: 720px) { .stats { grid-template-columns: repeat(2, 1fr); } }
+    .stat-card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 13px 15px;
+    }
+    .stat-card .lbl { font-size: 0.71rem; text-transform: uppercase; color: var(--muted); font-weight: 700; }
+    .stat-card .val { font-size: 1.48rem; font-weight: 800; margin-top: 2px; }
+    .val.green { color: var(--green); }
+    .val.red { color: var(--red); }
+    .val.blue { color: var(--blue); }
+
+    .layout { display: grid; grid-template-columns: 1.55fr 0.78fr; gap: 18px; align-items: start; }
+    @media (max-width: 980px) { .layout { grid-template-columns: 1fr; } }
+
+    .toolbar {
+      display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px;
+      background: var(--surface); border: 1px solid var(--border); padding: 10px 12px; border-radius: 11px;
+    }
+    .toolbar input[type="search"] { flex: 1; min-width: 170px; }
+    select, input {
+      background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
+      border-radius: 7px; padding: 6px 9px; font-size: 0.82rem;
+    }
+    .deals { display: grid; gap: 12px; }
+    .deal-card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 13px; padding: 15px 16px;
+      transition: transform 0.16s, border-color 0.2s;
+    }
+    .deal-card:hover { transform: translateY(-1px); border-color: #3b4f6e; }
+    .deal-card.VERIFIED_LOOT { border-left: 4px solid var(--green); }
+    .deal-card.FAKE_MRP { border-left: 4px solid var(--red); opacity: 0.92; }
+    .deal-card.GOOD_DROP { border-left: 4px solid var(--amber); }
+    .deal-card.flash { animation: pulseBorder 1.1s ease-out; }
+    @keyframes pulseBorder {
+      0% { box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.85); }
+      100% { box-shadow: none; }
+    }
+    .deal-top { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; flex-wrap: wrap; }
+    .badges { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 6px; }
+    .tag {
+      font-size: 0.69rem; font-weight: 700; padding: 2px 8px; border-radius: 999px;
+      border: 1px solid var(--border); background: var(--surface-2);
+    }
+    .tag.VERIFIED_LOOT { color: var(--green); background: var(--green-bg); border-color: rgba(16,185,129,.4); }
+    .tag.FAKE_MRP { color: #fca5a5; background: var(--red-bg); border-color: rgba(239,68,68,.4); }
+    .tag.GOOD_DROP { color: #fcd34d; background: var(--amber-bg); border-color: rgba(245,158,11,.4); }
+    .tag.store-Amazon { color: #fbbf24; border-color: rgba(251,191,36,.35); background: rgba(251,191,36,.1); }
+    .tag.store-Flipkart { color: #60a5fa; border-color: rgba(96,165,250,.35); background: rgba(96,165,250,.1); }
+    .tag.store-Myntra { color: #fb7185; border-color: rgba(251,113,133,.35); background: rgba(251,113,133,.1); }
+    .deal-title { font-size: 1.03rem; font-weight: 700; color: #fff; text-decoration: none; }
+    .deal-title:hover { color: var(--green); text-decoration: underline; }
+    .deal-reason { font-size: 0.8rem; color: var(--muted); margin-top: 3px; }
+    .price-row { display: flex; align-items: baseline; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+    .price-now { font-size: 1.38rem; font-weight: 800; color: #fff; }
+    .price-old { font-size: 0.83rem; color: var(--muted); text-decoration: line-through; }
+    .save-pill {
+      font-size: 0.72rem; font-weight: 700; padding: 2px 8px; border-radius: 6px;
+      background: var(--green-bg); color: var(--green);
+    }
+    .drop-chip { font-size: 0.78rem; font-weight: 700; color: var(--green); }
+    .drop-chip.bad { color: #fca5a5; }
+    .deal-foot {
+      display: flex; justify-content: space-between; align-items: center; gap: 10px;
+      margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); flex-wrap: wrap;
+    }
+    .actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+    .vote-btn, .act-btn {
+      font-size: 0.74rem; font-weight: 600; padding: 4px 10px; border-radius: 7px;
+      border: 1px solid var(--border); background: var(--surface-2); color: var(--text); cursor: pointer;
+      text-decoration: none; display: inline-flex; align-items: center; gap: 4px;
+    }
+    .vote-btn.work:hover { border-color: var(--green); color: var(--green); }
+    .vote-btn.exp:hover { border-color: var(--red); color: var(--red); }
+    .act-btn.primary { background: var(--green); color: #052e16; border-color: var(--green); font-weight: 700; }
+    .act-btn:hover { opacity: 0.9; }
+    .spark { width: 136px; height: 36px; }
+
+    .side-card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+      padding: 15px; margin-bottom: 14px;
+    }
+    .side-card h2 { font-size: 0.95rem; margin-bottom: 10px; }
+    .form-grid { display: grid; gap: 8px; }
+    .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    label { display: block; font-size: 0.71rem; color: var(--muted); margin-bottom: 2px; font-weight: 600; }
+    .alert-item {
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+      padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px;
+      background: var(--surface-2); margin-top: 8px; font-size: 0.78rem;
+    }
+    .del-btn { background: none; border: none; color: var(--red); cursor: pointer; font-weight: 700; }
+    .trig-item {
+      font-size: 0.77rem; padding: 7px 9px; border-left: 3px solid var(--green);
+      background: var(--green-bg); border-radius: 6px; margin-top: 7px;
+    }
+    .toast {
+      position: fixed; right: 18px; bottom: 18px; max-width: 360px;
+      background: #064e3b; color: #ecfdf5; border: 1px solid var(--green);
+      padding: 11px 14px; border-radius: 10px; font-size: 0.82rem; font-weight: 600;
+      box-shadow: 0 10px 28px rgba(0,0,0,0.45); display: none; z-index: 50;
+    }
+    footer { margin-top: 26px; text-align: center; font-size: 0.75rem; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand">
+        <h1>True<span>Drop</span> Radar <span style="font-size:0.75rem;font-weight:600;color:#94a3b8;">v3</span></h1>
+        <p>Direct Product Links &middot; Rolling-Median Fake-MRP Filter &middot; Live WebSocket Alerts</p>
+      </div>
+      <div class="hdr-right">
+        <span class="pill"><span class="dot" id="ws-dot"></span><span id="ws-status">Connecting…</span></span>
+        <button class="btn-sm" onclick="simulate('loot')">+ Simulate Loot</button>
+        <button class="btn-sm secondary" onclick="simulate('fake_mrp')">+ Fake MRP</button>
+        <button class="btn-sm secondary" id="feed-btn" onclick="toggleFeed()">Auto Feed: ON</button>
+        <button class="btn-sm secondary" onclick="fetchLiveRSS()">Fetch Live RSS</button>
+        <button class="btn-sm danger" onclick="resetDemo()">Reset Feed</button>
+        <a class="pill" href="/api/export-csv">CSV</a>
+        <a class="pill" href="/docs" target="_blank">/docs</a>
+      </div>
+    </header>
+
+    <div class="stats">
+      <div class="stat-card"><div class="lbl">Verified Loots Live</div><div class="val green" id="s-verified">0</div></div>
+      <div class="stat-card"><div class="lbl">Fake MRP Blocked</div><div class="val red" id="s-fake">0</div></div>
+      <div class="stat-card"><div class="lbl">Deals Scanned</div><div class="val blue" id="s-total">0</div></div>
+      <div class="stat-card"><div class="lbl">Active Watchlists</div><div class="val" id="s-alerts">0</div></div>
+    </div>
+
+    <div class="layout">
+      <div>
+        <div class="toolbar">
+          <input type="search" id="f-search" placeholder="Search product (e.g. SSD, Puma, boAt)…" oninput="debouncedLoad()" />
+          <select id="f-store" onchange="loadDeals()">
+            <option value="ALL">All Stores</option>
+            <option value="Amazon">Amazon</option>
+            <option value="Flipkart">Flipkart</option>
+            <option value="Myntra">Myntra</option>
+          </select>
+          <select id="f-verdict" onchange="loadDeals()">
+            <option value="ALL">All Verdicts</option>
+            <option value="VERIFIED_LOOT">Verified Loot Only</option>
+            <option value="GOOD_DROP">Good Drop</option>
+            <option value="FAKE_MRP">Fake MRP Flagged</option>
+          </select>
+          <select id="f-sort" onchange="loadDeals()">
+            <option value="newest">Sort: Newest</option>
+            <option value="score">Highest Loot Score</option>
+            <option value="drop">Biggest True Drop %</option>
+            <option value="price_low">Lowest Price</option>
+          </select>
+          <label style="display:flex;align-items:center;gap:5px;margin:0;cursor:pointer;">
+            <input type="checkbox" id="f-expired" onchange="loadDeals()"> Expired
+          </label>
+        </div>
+
+        <div class="deals" id="deals-list">Loading live deals…</div>
+      </div>
+
+      <div>
+        <!-- Check & Add Custom Deal -->
+        <div class="side-card">
+          <h2>Check Any Product (Fake-MRP Test)</h2>
+          <div class="form-grid">
+            <div><label>Product Name</label><input id="c-title" type="text" placeholder="e.g. Samsung Galaxy Buds 2" style="width:100%"></div>
+            <div class="form-row">
+              <div><label>Store</label>
+                <select id="c-store" style="width:100%">
+                  <option value="Amazon">Amazon</option>
+                  <option value="Flipkart">Flipkart</option>
+                  <option value="Myntra">Myntra</option>
+                </select>
+              </div>
+              <div><label>Category</label>
+                <select id="c-cat" style="width:100%">
+                  <option value="Electronics">Electronics</option>
+                  <option value="Fashion">Fashion</option>
+                  <option value="Accessories">Accessories</option>
+                  <option value="Grooming">Grooming</option>
+                </select>
+              </div>
+            </div>
+            <div class="form-row">
+              <div><label>Deal Price (₹)</label><input id="c-price" type="number" placeholder="e.g. 2499" style="width:100%"></div>
+              <div><label>Usual Price (₹)</label><input id="c-usual" type="number" placeholder="e.g. 4999" style="width:100%"></div>
+            </div>
+            <div><label>Listed MRP (₹)</label><input id="c-mrp" type="number" placeholder="e.g. 11999" style="width:100%"></div>
+            <div><label>Direct Product URL (optional)</label><input id="c-url" type="url" placeholder="https://amazon.in/dp/..." style="width:100%"></div>
+            <button class="btn-sm" style="width:100%;padding:9px;" onclick="submitCustomDeal()">Analyze &amp; Add to Live Feed</button>
+          </div>
+        </div>
+
+        <!-- Telegram & Affiliate Integrations -->
+        <div class="side-card">
+          <h2>Telegram Bot &amp; Affiliate Tags</h2>
+          <div class="form-grid">
+            <div><label>Telegram Bot Token</label><input id="i-token" type="password" placeholder="123456:ABC-DEF..." style="width:100%"></div>
+            <div><label>Telegram Chat / Channel ID</label><input id="i-chat" type="text" placeholder="e.g. -1001234567890" style="width:100%"></div>
+            <div class="form-row">
+              <div><label>Amazon Tag</label><input id="i-amz" type="text" placeholder="yourtag-21" style="width:100%"></div>
+              <div><label>Flipkart AffID</label><input id="i-flk" type="text" placeholder="youraffid" style="width:100%"></div>
+            </div>
+            <div><label>Myntra UTM Source</label><input id="i-myn" type="text" placeholder="truedrop" style="width:100%"></div>
+            <div class="form-row">
+              <button class="btn-sm" style="width:100%;padding:8px;" onclick="saveSettings()">Save</button>
+              <button class="btn-sm secondary" style="width:100%;padding:8px;" onclick="testTelegram()">Test Ping</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Watchlist Alert -->
+        <div class="side-card">
+          <h2>Create Watchlist Alert</h2>
+          <div class="form-grid">
+            <div><label>Alert Name</label><input id="a-label" type="text" placeholder="e.g. Electronics Under 4k" style="width:100%"></div>
+            <div class="form-row">
+              <div><label>Store</label>
+                <select id="a-store" style="width:100%">
+                  <option value="ALL">All Stores</option>
+                  <option value="Amazon">Amazon</option>
+                  <option value="Flipkart">Flipkart</option>
+                  <option value="Myntra">Myntra</option>
+                </select>
+              </div>
+              <div><label>Category</label>
+                <select id="a-cat" style="width:100%">
+                  <option value="ALL">All</option>
+                  <option value="Electronics">Electronics</option>
+                  <option value="Fashion">Fashion</option>
+                  <option value="Accessories">Accessories</option>
+                  <option value="Grooming">Grooming</option>
+                </select>
+              </div>
+            </div>
+            <div class="form-row">
+              <div><label>Max Price (₹)</label><input id="a-max" type="number" placeholder="e.g. 4000" style="width:100%"></div>
+              <div><label>Min True Drop %</label><input id="a-drop" type="number" value="25" style="width:100%"></div>
+            </div>
+            <button class="btn-sm secondary" style="width:100%;padding:8px;" onclick="createAlert()">Save Alert Rule</button>
+          </div>
+          <div id="alerts-list"></div>
+        </div>
+
+        <div class="side-card">
+          <h2>Triggered Notifications</h2>
+          <div id="triggered-list"><p style="font-size:0.78rem;color:#94a3b8;">Alerts appear here in real time when a matching loot arrives.</p></div>
+        </div>
+      </div>
+    </div>
+
+    <footer>
+      TrueDrop v3 &middot; Direct product links open live search listings on Amazon.in, Flipkart &amp; Myntra &middot; Built with Python, FastAPI, WebSockets &amp; SQLite.
+    </footer>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    let unseenLoots = 0;
+    window.addEventListener('focus', () => { unseenLoots = 0; document.title = 'TrueDrop v3 — Real-Time Loot & Price-Drop Radar'; });
+
+    function money(v) { return '₹' + Math.round(Number(v)).toLocaleString('en-IN'); }
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.style.display = 'block';
+      clearTimeout(window._toastTimer);
+      window._toastTimer = setTimeout(() => { el.style.display = 'none'; }, 4200);
+    }
+
+    function updateStats(s) {
+      if (!s) return;
+      document.getElementById('s-verified').textContent = s.active_verified_loots;
+      document.getElementById('s-fake').textContent = s.fake_mrp_blocked;
+      document.getElementById('s-total').textContent = s.total_deals_scanned;
+      document.getElementById('s-alerts').textContent = s.active_watchlists;
+    }
+
+    function compareUrl(title) {
+      return `https://www.google.com/search?tbm=shop&q=${encodeURIComponent(title)}`;
+    }
+
+    function copyShare(title, store, price, median, url) {
+      const txt = `LOOT ALERT (${store}): ${title}\nPrice: ${money(price)} (Usually ${money(median)})\nLink: ${url}`;
+      navigator.clipboard.writeText(txt).then(() => showToast('Deal message copied for WhatsApp/Telegram!'));
+    }
+
+    function sparklineSVG(prices, verdict) {
+      if (!prices || prices.length < 2) return '';
+      const min = Math.min(...prices), max = Math.max(...prices);
+      const span = Math.max(max - min, 1);
+      const pts = prices.map((p, i) => {
+        const x = (i / (prices.length - 1)) * 130 + 3;
+        const y = 31 - ((p - min) / span) * 24;
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      }).join(' ');
+      const col = verdict === 'VERIFIED_LOOT' ? '#10b981' : (verdict === 'FAKE_MRP' ? '#ef4444' : '#f59e0b');
+      return `<svg class="spark" viewBox="0 0 136 36" title="Recent Price History"><polyline fill="none" stroke="${col}" stroke-width="2.2" points="${pts}"/></svg>`;
+    }
+
+    function verdictLabel(v) {
+      if (v === 'VERIFIED_LOOT') return 'VERIFIED LOOT';
+      if (v === 'FAKE_MRP') return 'FAKE MRP TRICK';
+      if (v === 'GOOD_DROP') return 'GOOD DROP';
+      return 'NORMAL';
+    }
+
+    function dealCardHTML(d) {
+      const expTag = d.is_expired ? '<span class="tag FAKE_MRP">EXPIRED</span>' : '';
+      const dropCls = d.true_drop_pct >= 20 ? 'drop-chip' : 'drop-chip bad';
+      const saveAmt = Math.round(d.median_price - d.current_price);
+      const saveBadge = saveAmt > 100 && d.verdict !== 'FAKE_MRP'
+        ? `<span class="save-pill">Save ${money(saveAmt)}</span>` : '';
+      const safeTitle = d.title.replace(/'/g, "\\'");
+      const safeUrl = d.url.replace(/'/g, "\\'");
+
+      return `
+        <div class="deal-card ${d.verdict}" id="deal-${d.id}">
+          <div class="deal-top">
+            <div style="flex:1;min-width:220px;">
+              <div class="badges">
+                <span class="tag ${d.verdict}">${verdictLabel(d.verdict)}</span>
+                <span class="tag store-${d.store}">${d.store}</span>
+                <span class="tag">${d.category}</span>
+                <span class="tag">Score ${d.loot_score}/100</span>
+                ${expTag}
+              </div>
+              <a class="deal-title" href="${d.url}" target="_blank" rel="noopener">${d.title} ↗</a>
+              <div class="deal-reason">${d.reason}</div>
+            </div>
+            ${sparklineSVG(d.history_snapshot, d.verdict)}
+          </div>
+          <div class="price-row">
+            <span class="price-now">${money(d.current_price)}</span>
+            ${saveBadge}
+            <span class="price-old">Median ${money(d.median_price)}</span>
+            <span class="price-old">MRP ${money(d.listed_mrp)}</span>
+            <span class="${dropCls}">${d.true_drop_pct >= 0 ? d.true_drop_pct + '% real drop' : '+' + Math.abs(d.true_drop_pct) + '% vs median'} (MRP -${d.mrp_discount_pct}%)</span>
+          </div>
+          <div class="deal-foot">
+            <div class="actions">
+              <button class="vote-btn work" onclick="vote(${d.id}, 'working')">Working (${d.working_votes})</button>
+              <button class="vote-btn exp" onclick="vote(${d.id}, 'expired')">Expired (${d.expired_votes})</button>
+              <button class="act-btn" onclick="copyShare('${safeTitle}', '${d.store}', ${d.current_price}, ${d.median_price}, '${safeUrl}')">Copy Share</button>
+            </div>
+            <div class="actions">
+              <a class="act-btn" href="${compareUrl(d.title)}" target="_blank" rel="noopener">Compare Price</a>
+              <a class="act-btn primary" href="${d.url}" target="_blank" rel="noopener">View on ${d.store} ↗</a>
+            </div>
+          </div>
+        </div>`;
+    }
+
+    let _debTimer = null;
+    function debouncedLoad() {
+      clearTimeout(_debTimer);
+      _debTimer = setTimeout(loadDeals, 220);
+    }
+
+    async function loadDeals() {
+      const s = document.getElementById('f-store').value;
+      const v = document.getElementById('f-verdict').value;
+      const sort = document.getElementById('f-sort').value;
+      const q = document.getElementById('f-search').value;
+      const ex = document.getElementById('f-expired').checked;
+      const url = `/api/deals?store=${s}&verdict=${v}&sort_by=${sort}&search=${encodeURIComponent(q)}&include_expired=${ex}&limit=50`;
+      const res = await fetch(url);
+      const data = await res.json();
+      updateStats(data.stats);
+      const box = document.getElementById('deals-list');
+      box.innerHTML = data.deals.length
+        ? data.deals.map(d => dealCardHTML(d)).join('')
+        : '<div class="side-card" style="text-align:center;color:#94a3b8;">No deals match current filters.</div>';
+    }
+
+    async function vote(id, type) {
+      const res = await fetch(`/api/deals/${id}/vote`, {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({vote_type: type})
+      });
+      const data = await res.json();
+      if (res.ok) {
+        updateStats(data.stats);
+        loadDeals();
+        if (data.deal.is_expired) showToast(`Deal auto-hidden after ${data.deal.expired_votes} expired votes.`);
+      }
+    }
+
+    async function submitCustomDeal() {
+      const title = document.getElementById('c-title').value.trim();
+      const price = +document.getElementById('c-price').value;
+      const usual = +document.getElementById('c-usual').value;
+      const mrp = +document.getElementById('c-mrp').value;
+      if (!title || price <= 0 || usual <= 0 || mrp <= 0) {
+        showToast('Fill product name, deal price, usual price, and MRP.');
+        return;
+      }
+      const res = await fetch('/api/deals/custom', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          title,
+          store: document.getElementById('c-store').value,
+          category: document.getElementById('c-cat').value,
+          current_price: price,
+          usual_price: usual,
+          listed_mrp: mrp,
+          custom_url: document.getElementById('c-url').value.trim() || null
+        })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        showToast(`Analyzed: ${data.deal.verdict} (Score ${data.deal.loot_score}/100)`);
+        document.getElementById('c-title').value = '';
+        document.getElementById('c-price').value = '';
+        document.getElementById('c-usual').value = '';
+        document.getElementById('c-mrp').value = '';
+        document.getElementById('c-url').value = '';
+        loadDeals();
+      }
+    }
+
+    async function simulate(scenario) {
+      const res = await fetch(`/api/simulate?scenario=${scenario}`, {method: 'POST'});
+      const data = await res.json();
+      updateStats(data.stats);
+      if (data.triggered_alerts && data.triggered_alerts.length) {
+        showToast(data.triggered_alerts[0].message);
+      }
+    }
+
+    async function resetDemo() {
+      if (!confirm('Reset feed back to the 6 clean starter deals?')) return;
+      const res = await fetch('/api/reset-demo', {method: 'POST'});
+      if (res.ok) {
+        loadDeals();
+        loadAlerts();
+        showToast('Demo feed reset cleanly.');
+      }
+    }
+
+    async function toggleFeed() {
+      const res = await fetch('/api/toggle-feed', {method: 'POST'});
+      const data = await res.json();
+      document.getElementById('feed-btn').textContent = 'Auto Feed: ' + (data.auto_feed_enabled ? 'ON' : 'OFF');
+    }
+
+    async function loadAlerts() {
+      const res = await fetch('/api/alerts');
+      const data = await res.json();
+      document.getElementById('alerts-list').innerHTML = data.alerts.map(a => `
+        <div class="alert-item">
+          <div><strong>${a.label}</strong><br><span style="color:#94a3b8">${a.store} · ${a.category} · ≥${a.min_true_drop_pct}%${a.max_price ? ' · ≤' + money(a.max_price) : ''}</span></div>
+          <button class="del-btn" onclick="delAlert(${a.id})" title="Delete">✕</button>
+        </div>`).join('');
+      const trig = document.getElementById('triggered-list');
+      trig.innerHTML = data.triggered.length
+        ? data.triggered.map(t => `<div class="trig-item">${t.message}</div>`).join('')
+        : '<p style="font-size:0.78rem;color:#94a3b8;">Alerts appear here in real time when a matching loot arrives.</p>';
+    }
+
+    async function createAlert() {
+      const label = document.getElementById('a-label').value.trim();
+      if (label.length < 2) { showToast('Enter an alert name first.'); return; }
+      const maxVal = document.getElementById('a-max').value;
+      const res = await fetch('/api/alerts', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          label,
+          store: document.getElementById('a-store').value,
+          category: document.getElementById('a-cat').value,
+          max_price: maxVal ? +maxVal : null,
+          min_true_drop_pct: +document.getElementById('a-drop').value,
+          only_verified: true
+        })
+      });
+      if (res.ok) {
+        document.getElementById('a-label').value = '';
+        const d = await res.json();
+        updateStats(d.stats);
+        loadAlerts();
+        showToast(`Watchlist "${label}" saved!`);
+      }
+    }
+
+    async function delAlert(id) {
+      const res = await fetch(`/api/alerts/${id}`, {method: 'DELETE'});
+      if (res.ok) {
+        const d = await res.json();
+        updateStats(d.stats);
+        loadAlerts();
+      }
+    }
+
+    function connectWS() {
+      const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+      const ws = new WebSocket(`${proto}://${location.host}/ws/live`);
+      ws.onopen = () => {
+        document.getElementById('ws-dot').classList.remove('off');
+        document.getElementById('ws-status').textContent = 'Live WS Connected';
+      };
+      ws.onmessage = (evt) => {
+        const msg = JSON.parse(evt.data);
+        if (msg.stats) updateStats(msg.stats);
+        if (msg.event === 'new_deal') {
+          loadDeals();
+          if (msg.triggered_alerts && msg.triggered_alerts.length) {
+            loadAlerts();
+            showToast(msg.triggered_alerts[0].message);
+          } else if (msg.deal.verdict === 'VERIFIED_LOOT') {
+            if (!document.hasFocus()) {
+              unseenLoots++;
+              document.title = `(${unseenLoots}) TrueDrop — New Loot!`;
+            }
+            showToast(`New Loot: ${msg.deal.store} — ${msg.deal.title} (${money(msg.deal.current_price)})`);
+          }
+        } else if (msg.event === 'deal_updated' || msg.event === 'reset') {
+          loadDeals();
+        }
+      };
+      ws.onclose = () => {
+        document.getElementById('ws-dot').classList.add('off');
+        document.getElementById('ws-status').textContent = 'Reconnecting…';
+        setTimeout(connectWS, 2500);
+      };
+    }
+
+    async function loadSettings() {
+      const res = await fetch('/api/settings');
+      const d = await res.json();
+      if (d.telegram_chat_id) document.getElementById('i-chat').value = d.telegram_chat_id;
+      if (d.amazon_tag) document.getElementById('i-amz').value = d.amazon_tag;
+      if (d.flipkart_affid) document.getElementById('i-flk').value = d.flipkart_affid;
+      if (d.myntra_utm) document.getElementById('i-myn').value = d.myntra_utm;
+    }
+
+    async function saveSettings() {
+      const res = await fetch('/api/settings', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          telegram_bot_token: document.getElementById('i-token').value.trim(),
+          telegram_chat_id: document.getElementById('i-chat').value.trim(),
+          amazon_tag: document.getElementById('i-amz').value.trim(),
+          flipkart_affid: document.getElementById('i-flk').value.trim(),
+          myntra_utm: document.getElementById('i-myn').value.trim()
+        })
+      });
+      if (res.ok) {
+        showToast('Telegram & Affiliate settings saved! Links updated.');
+        loadDeals();
+      }
+    }
+
+    async function testTelegram() {
+      const res = await fetch('/api/telegram/test', {method: 'POST'});
+      const d = await res.json();
+      showToast(d.sent ? 'Telegram ping sent!' : ('Telegram: ' + (d.reason || 'Failed')));
+    }
+
+    async function fetchLiveRSS() {
+      showToast('Fetching live public RSS deals…');
+      const res = await fetch('/api/fetch-live', {method: 'POST'});
+      const d = await res.json();
+      if (d.fetched_count > 0) {
+        showToast(`Fetched ${d.fetched_count} live RSS deals!`);
+        loadDeals();
+      } else {
+        showToast('RSS unreachable/offline — keeping simulator active.');
+      }
+    }
+
+    loadSettings();
+    loadDeals();
+    loadAlerts();
+    connectWS();
+  </script>
+</body>
+</html>
