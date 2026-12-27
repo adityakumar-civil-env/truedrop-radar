@@ -132,6 +132,22 @@ async def _dispatch_deal_notifications(deal: dict) -> dict:
 
 
 async def _background_feed_loop():
+    # Restart / wake-up par 3 second baad turant live Cuelinks/RSS deals pull karo
+    await asyncio.sleep(3)
+    try:
+        res = await asyncio.to_thread(fetch_live_rss_deals, None, 60, 12)
+        for d in res["deals"][:2]:
+            await _dispatch_deal_notifications(d)
+        if res["deals"] and manager.active:
+            await manager.broadcast({
+                "event": "new_deal",
+                "deal": _enrich_deal(res["deals"][0]),
+                "triggered_alerts": [],
+                "stats": get_stats(),
+            })
+    except Exception as e:
+        print(f"[TrueDrop ERROR] startup fetch: {e}")
+
     ticks = 0
     while True:
         await asyncio.sleep(18)
@@ -149,7 +165,7 @@ async def _background_feed_loop():
             })
         # Every ~15 min (50 * 18s), auto-pull real public RSS / Partner JSON deals
         if ticks % 50 == 0:
-            res = fetch_live_rss_deals(max_items=6)
+            res = await asyncio.to_thread(fetch_live_rss_deals, None, 60, 12)
             for d in res["deals"][:2]:
                 await _dispatch_deal_notifications(d)
             if res["deals"] and manager.active:
