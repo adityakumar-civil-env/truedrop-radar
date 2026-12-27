@@ -136,7 +136,7 @@ async def _background_feed_loop():
     await asyncio.sleep(3)
     try:
         res = await asyncio.to_thread(fetch_live_rss_deals, None, 60, 12)
-       loots = [d for d in res["deals"] if d.get("verdict") == "VERIFIED_LOOT"][:3]
+        loots = [d for d in res["deals"] if d.get("verdict") == "VERIFIED_LOOT"][:3]
         for d in loots:
             await _dispatch_deal_notifications(d)
         if res["deals"] and manager.active:
